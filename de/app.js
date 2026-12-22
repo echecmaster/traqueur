@@ -15,7 +15,7 @@ const STILL = 1.1, MAX_ROLL = 30;
 
 let state = 'home', demo = false, startFace = null, pred, path, twin, fake, result = null;
 let truth, truthT = 0, gesture = null, drag = null, lift = 0, lastClick = 0;
-let video, ears, stream, audio, facing = 'environment', base = null, nets = null, die = null, tracker = null, before = null, patch = null, hidden = 0, nextLook = 0, small = 0, seenAt = 0, travel = 0, cut = false, trail = [], cup = { x: 0, y: 0, a: 0 }, lastFrame = -1;
+let video, ears, stream, audio, facing = 'environment', base = null, nets = null, die = null, tracker = null, before = null, patch = null, hidden = 0, still = 0, nextLook = 0, small = 0, seenAt = 0, travel = 0, cut = false, trail = [], cup = { x: 0, y: 0, a: 0 }, lastFrame = -1;
 let t0 = 0, moving = false, stillSince = 0, lastPose = null, heard = 0, busy = false;
 
 const cfg = () => ({ die: +$('die').value, mode: demo ? 'table' : 'auto', sigma: demo ? 0.33 : 3 }); // essais : un son trop influent rend le modèle trop sûr de lui sans mieux deviner
@@ -85,7 +85,7 @@ const cameraButtons = () => [['Changer de caméra', () => { facing = facing === 
 function sawDie(face) {
   startFace = face; state = 'seen'; hidden = 0;
   const near = die.size > 36; // l'image couvre alors moins de 15 cm : le gobelet n'y tiendra pas
-  show(near ? `Je vois un ${face}, mais recule la caméra` : `Je vois un ${face}. Couvre-le avec le gobelet`, (near ? 'Le gobelet entier doit rester dans l\'image pendant que tu le secoues, sinon je mesure mal le mouvement.' : 'Puis secoue-le et repose-le au même endroit.') + ' Si je me trompe de face, touche la bonne.', cameraButtons());
+  show(near ? `Je vois un ${face}, mais recule la caméra` : `Je vois un ${face}. Couvre-le avec le gobelet`, (near ? 'Le gobelet entier doit rester dans l\'image pendant que tu le secoues, sinon je mesure mal le mouvement.' : 'Attends que je l\'aie repéré, secoue-le, puis repose-le.') + ' Si je me trompe de face, touche la bonne.', cameraButtons());
   faceButtons((n) => { die.fixed = n; sawDie(n); }, face);
 }
 function auto(strength) { if (state !== 'roll' || gesture) return; const g = shakeGesture(strength); gesture = { g, t: now(), x: cup.x }; }
@@ -166,11 +166,12 @@ function covered(img, t) {
   for (let y = Math.max(0, die.y - r | 0); y < Math.min(img.height, die.y + r); y += 2) for (let x = Math.max(0, die.x - r | 0); x < Math.min(w, die.x + r); x += 2) {
     const i = (y * w + x) * 4; for (let c = 0; c < 3; c++) { cur.push(d[i + c]); change += Math.abs(d[i + c] - b[i + c]); motion += patch ? Math.abs(d[i + c] - patch[n]) : 99; n++; }
   }
-  patch = cur; if (change / n < 14 || motion / n > 9 || die.miss < 1) { hidden = 0; return false; }
-  hidden ||= t; return t - hidden > .4;
+  patch = cur; if (change / n < 14 || die.miss < 1) { hidden = still = 0; return false; }
+  hidden ||= t; if (motion / n > 9) still = 0; else still ||= t;
+  return still && t - still > .2 || t - hidden > .6; // gobelet posé, ou déjà secoué sans pause
 }
 function lockCup(img) {
-  const c = CupTracker.learn(img, before, die); if (!c) { hidden = 0; return; }
+  const c = CupTracker.learn(img, before, die); if (!c) { hidden = still = 0; return; }
   const m = pred.cfg.die / die.size, clamp = (v, a, b) => Math.max(a, Math.min(b, v)); // le dé sert de règle
   const rOpen = clamp(c.w * m / 2, .026, .055), height = clamp(c.h * m * .85, .05, .13);
   cut = [c.mask.x0 < 3, c.mask.x1 > W - 4, c.mask.y0 < 3, c.mask.y1 > img.height - 4].filter(Boolean).length > 1;
@@ -189,7 +190,7 @@ function cameraStep(t) {
     if (state === 'seek' && d?.sure) sawDie(d.face);
     else if (state === 'seek' && !d && t - seenAt > 6) { seenAt = 1e9; $('text').textContent = 'Je ne trouve pas encore de dé. Rapproche la caméra, ajoute de la lumière, et laisse le dé entièrement visible.'; }
     else if (state === 'seen') { if (d) { before = img; hidden = 0; if (d.n === 1) return seek(); if (d.sure && !die.fixed && d.face !== startFace) sawDie(d.face); } }
-    else if (state === 'roll' && d && d.n >= 2 && !d.gone) return seek(); // le dé est réapparu sans avoir été secoué
+    else if (state === 'roll' && d && d.n >= 2 && !d.gone) { seek(); if (travel > .02) $('text').textContent = 'Le gobelet a été levé avant ma réponse. Après la secousse, laisse-le posé une seconde.'; return; }
     else if (state === 'reveal' && d?.sure && t - seenAt > .8) verdict(d.face);
   }
   if (state === 'seen' && before && die && covered(img, t)) lockCup(img);
