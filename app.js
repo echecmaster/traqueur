@@ -1,4 +1,4 @@
-import { PenTracker, toGray, snap } from './tracker.js';
+import { lockPen, toGray, snap } from './tracker.js';
 import { Writer, homography, goodCorners } from './reader.js';
 import { DemoCamera } from './demo.js';
 
@@ -8,7 +8,7 @@ const INK = '#1c2f8c', MARGIN = '#d8456b';
 const video = document.createElement('video'); video.muted = video.playsInline = true; video.setAttribute('playsinline', '');
 const work = document.createElement('canvas'), wg = work.getContext('2d', { willReadFrequently: true });
 
-let state = 'home', src = null, demo = null, stream = null, facing = 'user', pen = null, corners = [], toPage = null, writer = new Writer(), rest = null, since = 0, lastTime = -1, page = null, r = 22, busy = false, warned = false, trailRaw = [], idle = null, idle0 = 0, moved = false, origin = [0, 0];
+let state = 'home', src = null, demo = null, stream = null, facing = 'user', pen = null, corners = [], toPage = null, writer = new Writer(), rest = null, since = 0, lastTime = -1, page = null, r = 22, busy = false, warned = false, trailRaw = [], idle = null, idle0 = 0, moved = false, origin = [0, 0], frames = 0;
 
 // ---------- textes ----------
 function say(title, text = '', buttons = []) {
@@ -22,29 +22,37 @@ function home() {
 function stop() { stream?.getTracks().forEach((t) => t.stop()); stream = src = demo = pen = null; }
 
 // ---------- sources ----------
+const media = (mode) => navigator.mediaDevices.getUserMedia({ video: { facingMode: mode, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
+function showLens() { $('front').setAttribute('aria-pressed', facing === 'user'); $('rear').setAttribute('aria-pressed', facing === 'environment'); $('front').disabled = $('rear').disabled = busy; }
 async function camera() {
-  if (busy) return; busy = true; stop();
+  if (busy) return; busy = true; showLens(); stop(); $('desk').hidden = true; state = 'open'; let note = '';
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('unsupported');
     say('Autorise la caméra', 'Ton navigateur te pose la question.');
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } } });
-    video.srcObject = stream; await video.play(); src = video; askTap();
+    try { stream = await media({ exact: facing }); } // d'abord exactement celle demandée
+    catch (e) { if (e.name === 'NotAllowedError') throw e; stream = await media({ ideal: facing }); }
+    const got = stream.getVideoTracks()[0].getSettings().facingMode; // absent sur la plupart des ordinateurs
+    if (facing === 'environment' && got !== 'environment') { facing = 'user'; note = 'Je ne trouve pas de caméra arrière sur cet appareil, j\'utilise l\'autre. Touche le bout du stylo.'; }
+    else if (facing === 'user' && got === 'environment') { facing = 'environment'; note = 'Je ne trouve pas de caméra avant sur cet appareil, j\'utilise l\'autre. Touche le bout du stylo.'; }
+    video.srcObject = stream; lastTime = -1; await video.play(); src = video; askTap(note);
   } catch (e) {
     stop(); say('La caméra n\'est pas accessible', e.message === 'unsupported' ? 'Ouvre la page en https dans Chrome ou Safari.' : 'Autorise-la pour ce site dans les réglages du navigateur, puis réessaie.', [['Réessayer', camera, true], ['Voir la démo', startDemo]]);
-  } finally { busy = false; }
+  } finally { busy = false; showLens(); }
 }
+for (const [id, mode] of [['front', 'user'], ['rear', 'environment']]) $(id).onclick = () => { if (facing === mode && stream) return; facing = mode; camera(); };
 function startDemo() { stop(); demo = new DemoCamera(); src = demo.canvas; askTap(); const [x, y] = demo.cap(0); lock(x, y + 14); demo.t0 = now(); }
 
 // ---------- étapes ----------
 function askTap(note) {
   state = 'tap'; pen = null; page = null; $('desk').hidden = true;
-  say('Touche le bout du haut de ton stylo', note || 'Pose le téléphone face à toi, bien calé. Tiens ton stylo comme pour écrire, son bout visible à l\'image.', [['Changer de caméra', () => { facing = facing === 'user' ? 'environment' : 'user'; camera(); }], ['Accueil', home]]);
+  say('Touche le bout du haut de ton stylo', note || 'Cale bien l\'appareil, face à toi. Tiens ton stylo comme pour écrire, son bout visible à l\'image.', [['Accueil', home]]);
 }
 function lock(x, y) {
   const w = srcW(), h = srcH(), g = grab(0, 0, w, h); r = Math.max(14, Math.round(Math.min(w, h) * .03));
   const s = snap(g, x, y, Math.round(r * .8));
   if (s.strength < 4) return askTap('Je ne distingue rien à cet endroit. Ajoute de la lumière, puis touche le bout du stylo.');
-  pen = new PenTracker(g, s.x, s.y, r); $('desk').hidden = false; calibrate();
+  const found = lockPen(g, s.x, s.y); pen = found.pen; r = pen.r; pen.remember(g); $('desk').hidden = false;
+  calibrate(found.twin > .8 ? 'Attention, un autre objet à l\'image ressemble beaucoup à ton stylo. Écarte-le si tu peux. Puis déplace la pointe jusqu\'au coin et ne bouge plus.' : undefined);
 }
 function calibrate(note) {
   state = 'corners'; corners = []; toPage = null; page = null; rest = null; since = now(); moved = false; origin = [pen.x, pen.y]; erase(); askCorner(note);
@@ -62,8 +70,9 @@ function erase() { writer.clear(); trailRaw = []; showWord(); }
 const srcW = () => src.videoWidth || src.width, srcH = () => src.videoHeight || src.height;
 function grab(x, y, w, h) { if (work.width < w || work.height < h) { work.width = Math.max(work.width, w); work.height = Math.max(work.height, h); } wg.drawImage(src, x, y, w, h, 0, 0, w, h); return toGray(wg.getImageData(0, 0, w, h).data, w, h); }
 function track() {
-  const W = srcW(), H = srcH(), m = r * 2 + (pen.lost ? 60 + pen.lost * 16 : 60 + Math.hypot(pen.vx, pen.vy) * 2), x = Math.max(0, Math.floor(pen.x - m)), y = Math.max(0, Math.floor(pen.y - m)), w = Math.min(W - x, Math.ceil(2 * m)), h = Math.min(H - y, Math.ceil(2 * m));
-  const g = grab(x, y, w, h); pen.x -= x; pen.y -= y; const ok = pen.update(g); pen.x += x; pen.y += y; return ok;
+  const W = srcW(), H = srcH(), m = r * 2 + (pen.lost ? 90 + pen.lost * 14 : 60 + Math.hypot(pen.vx, pen.vy) * 2), x = Math.max(0, Math.floor(pen.x - m)), y = Math.max(0, Math.floor(pen.y - m)), w = Math.min(W - x, Math.ceil(2 * m)), h = Math.min(H - y, Math.ceil(2 * m));
+  const g = grab(x, y, w, h); g.ox = x; g.oy = y; pen.x -= x; pen.y -= y; const ok = pen.update(g); pen.x += x; pen.y += y;
+  if (ok && ++frames % 20 === 0) pen.remember(grab(0, 0, W, H)); return ok;
 }
 function step(t) {
   if (!src || !pen) return;
@@ -71,7 +80,7 @@ function step(t) {
   else { if (video.readyState < 2 || video.currentTime === lastTime) return; lastTime = video.currentTime; }
   const ok = track();
   if (!ok) {
-    if (pen.lost === 12 && state !== 'over') { warned = true; $('text').textContent = 'J\'ai perdu le stylo. Ramène son bout dans le cercle rouge, ou choisis-le à nouveau.'; }
+    if (pen.lost === 12 && state !== 'over') { warned = true; $('text').textContent = 'J\'ai perdu le stylo. Remets son bout à l\'image, je le chercherai. Sinon, choisis-le à nouveau.'; }
     if (pen.lost > 3) rest = null; return;
   }
   if (warned && pen.ok) { warned = false; state === 'write' ? $('text').textContent = 'C\'est bon, je le revois. Continue.' : askCorner(); }
