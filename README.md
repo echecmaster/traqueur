@@ -1,22 +1,30 @@
 # traqueur
 
 - `index.html` : Puissance 4 contrôlé par gestes.
-- `de/` : **Sous le gobelet**, qui prédit la face d'un dé caché à partir du mouvement du gobelet (caméra, deux pastilles de couleur) et du bruit des chocs (micro).
+- `de/` : **Sous le gobelet**, qui devine la face d'un dé caché d'après la façon dont on secoue le gobelet.
 
 ## Le prédicteur de dé
 
-160 dés virtuels suivent le même mouvement que le vrai gobelet. Ceux dont les chocs tombent en même temps que les bruits entendus sont gardés, les autres sont remplacés. La face majoritaire est la prédiction. Tout tourne dans le navigateur.
+Tout est automatique et tourne dans le navigateur :
 
-Lancer en local : `python3 -m http.server`, puis ouvrir `http://localhost:8000/de/`.
+1. un petit réseau de neurones trouve le dé à l'image, un second lit sa face (`de/vision.js`, poids dans `de/vision.bin`) ;
+2. quand le dé est recouvert, les couleurs du gobelet sont apprises à cet endroit, puis suivies (`de/cup.js`) ;
+3. 160 dés virtuels subissent le même mouvement, chacun avec une variante du geste ; la face majoritaire est la prédiction (`de/core.js`) ;
+4. quand le gobelet est levé, le dé est relu et le score mis à jour.
 
-### Ce que ça vaut
+En local : `python3 -m http.server`, puis `http://localhost:8000/de/`.
 
-Mesuré **en simulation** (`node test/bench.mjs`, 100 lancers par ligne, face de départ connue, avec le son) :
+### Mesures (en simulation, 100 lancers par ligne, `test/camera.mjs`)
 
-| Secousse | Bonnes réponses | Dé effectivement retourné |
+| Geste | Bonnes réponses | Confiance annoncée |
 |---|---|---|
-| douce (0,7) | 75 % | 25 % |
-| moyenne (1) | 47 % | 47 % |
-| forte (1,6) | 24 % | 73 % |
+| glissé doucement sur la table | 94 % | 93 % |
+| soulevé, secoué doucement | 87 % | 85 % |
+| soulevé, secoué normalement | 55 % | 57 % |
+| secoué fort | 26 % | 24 % |
 
-Le hasard donne 17 %. Quand la secousse est douce, la réussite vient surtout du fait que le dé reste sur sa face de départ. Sur ces essais, le son n'apporte pas de gain net. Aucune mesure n'a encore été faite avec un vrai dé : l'application tient le score.
+Le hasard donne 17 %. Le son n'améliore pas ces résultats : il ne pèse presque pas. Suivi du gobelet : environ 1 pixel d'erreur sur images dessinées (`test/cup.mjs`). Lecture de face : 96 % sur images de synthèse ; un seul vrai dé a été essayé.
+
+### Réentraîner les réseaux
+
+`python train/train.py find 14 find.pt`, `python train/train.py read 35 read.pt`, puis `python train/export.py find.pt read.pt de/vision.bin` (PyTorch et scikit-image).

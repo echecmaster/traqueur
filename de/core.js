@@ -3,6 +3,7 @@
 
 export const DT = 1 / 300;
 const G = 9.81;
+export const LIFT = 0.008;
 
 // Orientation d'un dé occidental (1, 2, 3 dans le sens antihoraire, faces opposées = 7).
 export const FACES = [
@@ -16,7 +17,7 @@ export const DEFAULTS = {
   rOpen: 0.038,      // rayon à l'ouverture, posée sur la table
   rBase: 0.029,      // rayon du fond, en haut
   height: 0.095,
-  mode: 'table',     // 'table' : gobelet retourné qu'on fait glisser ; 'main' : gobelet fermé et secoué
+  mode: 'table',     // 'table' : glissé sur la table ; 'main' : secoué en l'air ; 'auto' : selon la hauteur
   bounce: 0.42,
   friction: 0.3,
 };
@@ -76,8 +77,9 @@ export function newDie(cfg, face = 0) {
 export function stepDie(d, cup, cfg) {
   const { p, v, q, w } = d;
   const h = cfg.die / 2, invI = 6 / (cfg.die * cfg.die);
-  const table = cfg.mode === 'table';
-  const cx = cup.x, cy = table ? 0 : cup.y, ang = table ? 0 : cup.a;
+  // 'auto' : posé, le dé frotte sur la table ; dès que le gobelet décolle, il est emporté avec lui.
+  const table = cfg.mode === 'table' || (cfg.mode === 'auto' && cup.y <= LIFT);
+  const cx = cup.x, cy = table ? 0 : cfg.mode === 'auto' ? cup.y - LIFT : cup.y, ang = table ? 0 : cup.a;
   const cvx = cup.vx, cvy = table ? 0 : cup.vy, cva = table ? 0 : cup.va;
   const ca = Math.cos(ang), sa = Math.sin(ang);
   const slope = (cfg.rOpen - cfg.rBase) / cfg.height, nl = 1 / Math.hypot(1, slope);
@@ -156,6 +158,20 @@ export function stepDie(d, cup, cfg) {
   d.hit = hit;
 }
 
+/**
+ * Ce que la caméra ne mesure pas bien : échelle du geste, inclinaison du poignet, matière du dé.
+ * Chaque dé virtuel en essaie une version différente.
+ */
+export function newQuirks(cfg) {
+  return { gain: Math.exp(0.25 * gauss()), tilt: 5 * gauss(), swing: 5 * gauss(), bounce: Math.min(.7, Math.max(.2, cfg.bounce + .1 * gauss())), friction: Math.min(.6, Math.max(.12, cfg.friction + .1 * gauss())) };
+}
+/** Pose du gobelet vue par un dé virtuel donné. */
+export function quirkyCup(c, k) {
+  const y = Math.max(0, c.y - LIFT); // l'inclinaison ne commence qu'une fois le gobelet décollé
+  const lim = (v) => Math.max(-1.2, Math.min(1.2, v)), a = lim(k.tilt * c.x * Math.min(1, y / .02) + k.swing * y);
+  return { x: c.x * k.gain, y: c.y <= LIFT ? c.y : LIFT + y * k.gain, a, vx: c.vx * k.gain, vy: c.vy * k.gain, va: y > 0 && Math.abs(a) < 1.2 ? k.tilt * c.vx * Math.min(1, y / .02) + k.swing * c.vy : 0 };
+}
+
 /** Trajectoire du gobelet : échantillons horodatés, lus par interpolation. */
 export class CupPath {
   constructor() { this.s = []; }
@@ -192,11 +208,12 @@ export class DicePredictor {
   constructor(cfg = {}, count = 160) {
     this.cfg = { ...DEFAULTS, ...cfg };
     this.count = count;
+    this.sigma = this.cfg.sigma || SIGMA; // plus grand = le son pèse moins
     this.reset(0, 0);
   }
   reset(t, face = 0) {
     this.t = t;
-    this.parts = Array.from({ length: this.count }, () => newDie(this.cfg, face));
+    this.parts = Array.from({ length: this.count }, () => { const d = newDie(this.cfg, face); if (this.cfg.mode === 'auto') { d.k = newQuirks(this.cfg); d.cfg = { ...this.cfg, bounce: d.k.bounce, friction: d.k.friction }; } return d; });
     this.logw = new Float64Array(this.count);
     this.sound = []; this.heard = 0; this.slice = t + SLICE; this.useSound = true;
     this.best = 0;
@@ -209,7 +226,7 @@ export class DicePredictor {
       this.t += DT;
       const cup = path.at(this.t);
       for (const d of this.parts) {
-        stepDie(d, cup, this.cfg);
+        stepDie(d, d.k ? quirkyCup(cup, d.k) : cup, d.cfg || this.cfg);
         const l = hitLoudness(d.hit);
         if (l > 0.12 && l > d.env) d.env = l;
       }
@@ -222,7 +239,7 @@ export class DicePredictor {
     let max = -Infinity;
     this.parts.forEach((d, i) => {
       const e = this.heard - d.env;
-      this.logw[i] -= e * e / (2 * SIGMA * SIGMA);
+      this.logw[i] -= e * e / (2 * this.sigma ** 2);
       d.env *= DECAY;
       if (this.logw[i] > max) { max = this.logw[i]; this.best = i; }
     });
@@ -246,7 +263,7 @@ export class DicePredictor {
       if (first) { out.keep = true; best = k; }
       const jv = first ? 0 : 0.06 * speed, jw = first ? 0 : 0.08 * spin;
       out.push({
-        p: [...s.p], q: [...s.q], hit: s.hit, env: s.env,
+        p: [...s.p], q: [...s.q], hit: s.hit, env: s.env, k: s.k, cfg: s.cfg,
         v: s.v.map((x) => x + jv * gauss()), w: s.w.map((x) => x + jw * gauss()),
       });
     }

@@ -24,22 +24,27 @@ export class CupScene {
     sun.shadow.mapSize.set(1024, 1024); Object.assign(sun.shadow.camera, { left: -.25, right: .25, top: .25, bottom: -.25, near: .1, far: 1.2 }); sun.shadow.bias = -0.0005; sun.shadow.radius = 4;
     s.add(sun);
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(3, 3), new THREE.ShadowMaterial({ opacity: 0.38 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; s.add(floor);
-    const D = cfg.die, H = cfg.height;
+    const D = cfg.die;
     this.mats = [1, 6, 2, 5, 3, 4].map((n) => new THREE.MeshStandardMaterial({ map: faceTexture(n), roughness: 0.35 }));
     this.geo = new RoundedBoxGeometry(D, D, D, 4, D * 0.13);
     this.die = new THREE.Mesh(this.geo, this.mats); this.die.castShadow = true; s.add(this.die);
     this.ghosts = opaque ? [] : Array.from({ length: 14 }, () => {
       const g = new THREE.Mesh(new THREE.BoxGeometry(D * .96, D * .96, D * .96), new THREE.MeshBasicMaterial({ color: 0xf6efe0, transparent: true, opacity: 0.07, depthWrite: false })); s.add(g); return g;
     });
-    this.cup = new THREE.Group();
+    this.cup = new THREE.Group(); this.setCup(cfg);
+    s.add(this.cup);
+    new ResizeObserver(() => this.fit()).observe(host); this.fit();
+  }
+  /** Reconstruit le gobelet aux dimensions mesurées à l'image. */
+  setCup(cfg) {
+    const H = cfg.height, opaque = this.opaque;
+    this.cup.children.forEach((m) => { m.geometry.dispose(); m.material.dispose(); }); this.cup.clear();
     const T = 0.0015, pts = [[cfg.rOpen + T, 0], [cfg.rOpen + T * 2.4, .003], [cfg.rOpen + T, .006], [cfg.rBase + T, H], [cfg.rBase - .002, H + .003], [0, H + .003]].map((p) => new THREE.Vector2(...p));
     const shell = new THREE.Mesh(new THREE.LatheGeometry(pts, 72), opaque
       ? new THREE.MeshStandardMaterial({ color: 0x9e2219, roughness: 0.42, side: THREE.DoubleSide })
       : new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.16, roughness: 0.08, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false }));
     shell.castShadow = opaque; this.cup.add(shell);
     for (const y of [.004, H]) { const R = y < .01 ? cfg.rOpen : cfg.rBase; const ring = new THREE.Mesh(new THREE.TorusGeometry(R + T, .0009, 8, 72), new THREE.MeshStandardMaterial({ color: 0xf6efe0, roughness: .4 })); ring.rotation.x = Math.PI / 2; ring.position.y = y; this.cup.add(ring); }
-    s.add(this.cup);
-    new ResizeObserver(() => this.fit()).observe(host); this.fit();
   }
   fit() {
     const w = this.host.clientWidth || 1, h = this.host.clientHeight || 1; this.r.setSize(w, h);
