@@ -1,30 +1,25 @@
-# traqueur
+# Lire le stylo
 
-- `index.html` : Puissance 4 contrôlé par gestes.
-- `de/` : **Sous le gobelet**, qui devine la face d'un dé caché d'après la façon dont on secoue le gobelet.
+Un site qui devine ce que tu écris en regardant seulement le haut de ton stylo, jamais la feuille. Tout tourne dans le navigateur, sans bibliothèque.
 
-## Le prédicteur de dé
+1. `tracker.js` suit le bout du stylo touché à l'écran.
+2. Quatre coins posés sur la feuille redressent la perspective (`reader.js`).
+3. Le mouvement est découpé aux pauses ; un petit réseau (`model.js`) reconnaît chaque majuscule et repère les moments où le stylo est levé.
 
-Tout est automatique et tourne dans le navigateur :
+`demo.js` remplace la caméra par un stylo dessiné ; le reste du site traite ses images comme celles d'une vraie caméra.
 
-1. un petit réseau de neurones trouve le dé à l'image, un second lit sa face (`de/vision.js`, poids dans `de/vision.bin`) ;
-2. quand le dé est recouvert, les couleurs du gobelet sont apprises à cet endroit, puis suivies (`de/cup.js`) ;
-3. 160 dés virtuels subissent le même mouvement, chacun avec une variante du geste ; la face majoritaire est la prédiction (`de/core.js`) ;
-4. quand le gobelet est levé, le dé est relu et le score mis à jour.
+En local : `python3 -m http.server`, puis `http://localhost:8000`.
 
-En local : `python3 -m http.server`, puis `http://localhost:8000/de/`.
+## Ce qui a été mesuré
 
-### Mesures (en simulation, 100 lancers par ligne, `test/camera.mjs`)
+- Lecture : 98,9 % des majuscules sur 4 000 mouvements **de synthèse**, volontairement déformés. Aucune mesure avec de vraies mains.
+- Suivi : environ 2 pixels d'erreur sur images dessinées (`node test/tracker.mjs`).
+- `node test/reader.mjs` compare le lecteur JavaScript à PyTorch.
 
-| Geste | Bonnes réponses | Confiance annoncée |
-|---|---|---|
-| glissé doucement sur la table | 94 % | 93 % |
-| soulevé, secoué doucement | 87 % | 85 % |
-| soulevé, secoué normalement | 55 % | 57 % |
-| secoué fort | 26 % | 24 % |
+## Limites
 
-Le hasard donne 17 %. Le son n'améliore pas ces résultats : il ne pèse presque pas. Suivi du gobelet : environ 1 pixel d'erreur sur images dessinées (`test/cup.mjs`). Lecture de face : 96 % sur images de synthèse ; un seul vrai dé a été essayé.
+Majuscules sans accents, une par une, avec une pause entre deux. Pas d'écriture attachée. Si seuls les doigts bougent, le haut du stylo bouge peu ou à l'envers : il faut écrire grand, en déplaçant la main.
 
-### Réentraîner les réseaux
+## Réentraîner
 
-`python train/train.py find 14 find.pt`, `python train/train.py read 35 read.pt`, puis `python train/export.py find.pt read.pt de/vision.bin` (PyTorch et scikit-image).
+`python train/train.py 7` (PyTorch, NumPy). Les façons de tracer chaque lettre sont dans `letters.js` ; après une modification, réexporter `train/letters.json`.
