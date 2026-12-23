@@ -1,41 +1,58 @@
-"""python train/train.py [minutes] — apprend à lire une lettre d'après le mouvement, puis écrit model.js."""
-import sys, os, json, time, base64, multiprocessing as mp, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from synth import *
-def net():
-    L, c = [], 6
-    for o, k in ((48, 5), (64, 5), (64, 5), (96, 5), (96, 5)): L += [nn.Conv1d(c, o, k, padding=k // 2 * (1 if len(L) < 6 else 2), dilation=1 if len(L) < 6 else 2, bias=False), nn.BatchNorm1d(o), nn.ReLU()]; c = o
-    return nn.ModuleDict(dict(body=nn.Sequential(*L), pen=nn.Conv1d(c, 1, 1), cls=nn.Linear(c * 6, len(NAMES))))
-def forward(m, x, drop=0.):
-    h = m['body'](x); g = F.avg_pool1d(h, N // 6).flatten(1); return m['cls'](F.dropout(g, drop, m.training)), m['pen'](h)[:, 0]
+"""python train.py find|read ÉPOQUES FILS [reprise.pt] : apprend un réseau, garde le meilleur sur les pièces de contrôle."""
+import os, sys, time
+import numpy as np, torch, torch.nn.functional as F
+from nets import finder, reader, relief
+
+R = os.environ['COINS']; kind, EP, TH = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); torch.set_num_threads(TH); torch.manual_seed(1)
+
+
+def data(split):
+    k = range(4); return [torch.from_numpy(np.concatenate([np.load(f'{R}/{kind}_{split}_{i}{c}.npy') for i in k])) for c in 'xy']
+
+
+def prep(x): x = (x.permute(0, 3, 1, 2).float() / 127.5 - 1).contiguous(memory_format=torch.channels_last); return x if kind == 'find' else relief(x)
+
+
+def loss_find(o, y):
+    B, _, H, W = o.shape; g = torch.arange(H) * 8 + 4.; has = y[:, 2] > 0
+    dx, dy = g[None, None] - y[:, 0, None, None], g[None, :, None] - y[:, 1, None, None]; s = (y[:, 2] * .16).clamp(4.5, 12)[:, None, None]
+    t = torch.exp(-(dx ** 2 + dy ** 2) / (2 * s ** 2)) * has[:, None, None]; bce = F.binary_cross_entropy_with_logits(o[:, 0], t, reduction='none')
+    p = torch.sigmoid(o[:, 0]); foc = (bce * (t - p).abs() ** 1.5 * (1 + 3 * t)).sum((1, 2)).mean()
+    w = (t > .5).float(); ld = torch.log(y[:, 2].clamp(min=1) / 24)[:, None, None]; return foc + .5 * (F.smooth_l1_loss(o[:, 1], ld.expand_as(o[:, 1]), reduction='none', beta=.1) * w).sum() / B
+
+
+def loss_read(o, y):
+    o = o[:, :, 0, 0]; has = (y[:, 2] > 0).float(); c = y[:, 3]; w = has * (c.abs() * 1.6).clamp(.05, 1)
+    return F.binary_cross_entropy_with_logits(o[:, 0], has) * .5 + (F.binary_cross_entropy_with_logits(o[:, 1], (c > 0).float(), reduction='none') * w).sum() / w.sum() \
+        + 2 * (F.smooth_l1_loss(torch.sigmoid(o[:, 2]), c.abs(), reduction='none', beta=.1) * has).sum() / has.sum() + .4 * (F.binary_cross_entropy_with_logits(o[:, 3], (y[:, 4] > 1.5).float(), reduction='none') * has).sum() / has.sum()
+
+
+@torch.no_grad()
+def check(m, X, Y):
+    m.eval(); o = torch.cat([m(prep(X[i:i + 256])) for i in range(0, len(X), 256)]); has = Y[:, 2] > 0
+    if kind == 'read':
+        o = o[:, :, 0, 0]; c = Y[:, 3]; ok = ((o[:, 1] > 0) == (c > 0)).float(); f = lambda q: ok[has & q].mean().item(); d = (torch.sigmoid(o[:, 2]) - c.abs()).abs()[has].mean().item()
+        return f(c.abs() > .6), f'face {f(c.abs() > .3):.3f} (de face {f(c.abs() > .8):.3f}, biais {f((c.abs() > .3) & (c.abs() < .6)):.3f}) incl ±{d:.3f} pièce {((o[:, 0] > 0) == has).float().mean():.3f} valeur {((o[:, 3] > 0) == (Y[:, 4] > 1.5)).float()[has].mean():.3f}'
+    s, i = o[:, 0].flatten(1).max(1); W = o.shape[3]; x, y = (i % W) * 8 + 4., (i // W) * 8 + 4.; hit = torch.hypot(x - Y[:, 0], y - Y[:, 1]) < (Y[:, 2] * .5).clamp(min=8)
+    th = torch.quantile(s[~has], .95); return (hit & has).float().sum().item() / has.sum().item(), f'trouvée {hit[has].float().mean():.3f} ; à 5 % de fausses alertes {(hit & (s > th))[has].float().mean():.3f} (seuil {th:.2f}) ; taille ±{(o[:, 1].flatten(1).gather(1, i[:, None])[:, 0].exp() * 24 / Y[:, 2].clamp(min=1) - 1).abs()[hit & has].median():.3f}'
+
+
 if __name__ == '__main__':
-    mins = float(sys.argv[1]) if len(sys.argv) > 1 else 6
-    with mp.Pool(4) as pool: parts = pool.map(batch, [(i, 500) for i in range(288)])
-    x, z, y = [torch.tensor(np.concatenate(v)) for v in zip(*parts)]; tf, tz, tk = x[:4000], z[:4000], y[:4000]; x, z, y = x[4000:], z[4000:], y[4000:]
-    print(len(x), 'mouvements', flush=True); torch.set_num_threads(4); m = net(); opt = torch.optim.AdamW(m.parameters(), 3e-3, weight_decay=.02); t0 = time.time(); k = 0
-    while (f := (time.time() - t0) / (mins * 60)) < 1:
-        i = torch.randint(len(x), (160,))
-        for g in opt.param_groups: g['lr'] = 3e-3 * min(1, k / 100 + .05) * (1 - f) + 1e-5
-        m.train(); a, b = forward(m, x[i], .2); l = F.cross_entropy(a, y[i], label_smoothing=.03) + F.binary_cross_entropy_with_logits(b, z[i]); opt.zero_grad(); l.backward(); opt.step(); k += 1
-        if k % 500 == 0:
-            m.eval()
-            with torch.no_grad(): a, b = forward(m, tf)
-            top = a.topk(3, 1)[1] == tk[:, None]; print(k, round(f, 2), 'lettre %.3f  top 3 %.3f  stylo posé %.3f' % (top[:, 0].float().mean(), top.any(1).float().mean(), ((b > 0) == (tz > .5)).float().mean()), flush=True)
-    m.eval()
-    with torch.no_grad(): a, b = forward(m, tf)
-    p = a.argmax(1); bad = {}
-    for i, j in zip(tk.tolist(), p.tolist()):
-        if i != j: bad[(NAMES[i], NAMES[j])] = bad.get((NAMES[i], NAMES[j]), 0) + 1
-    print('final', float((p == tk).float().mean()), sorted(bad.items(), key=lambda v: -v[1])[:12])
-    layers, blob, L = [], [], list(m['body'])
-    def add(w, b, **kw): layers.append(dict(kw, i=w.shape[1], o=w.shape[0], at=sum(map(len, blob)))); blob.extend([w.numpy().astype('<f2').ravel(), b.numpy().astype('<f2').ravel()])
-    for c, n in zip(L[::3], L[1::3]):
-        s = n.weight.data / (n.running_var + n.eps).sqrt(); add(c.weight.data * s[:, None, None], n.bias.data - n.running_mean * s, k=c.kernel_size[0], d=c.dilation[0])
-    add(m['pen'].weight.data, m['pen'].bias.data, k=1, d=1); add(m['cls'].weight.data[..., None], m['cls'].bias.data, k=1, d=1)
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-    open(os.path.join(out, 'model.js'), 'w').write('// Poids du réseau, produits par train/train.py\nexport const NAMES = %s;\nexport const LAYERS = %s;\nexport const WEIGHTS = "%s";\n' % (json.dumps(NAMES), json.dumps(layers), base64.b64encode(np.concatenate(blob).tobytes()).decode()))
-    r = np.random.default_rng(5); ref = []
-    for _ in range(60):
-        q, _, c = sample(r); f = torch.tensor(features(q)[None])
-        with torch.no_grad(): a, b = forward(m, f)
-        ref.append(dict(p=q.round(5).tolist(), name=NAMES[c], out=a[0].softmax(0).tolist(), pen=b[0].sigmoid().tolist()))
-    json.dump(ref, open(os.path.join(out, 'test', 'reference.json'), 'w'))
+    m = (finder() if kind == 'find' else reader()).to(memory_format=torch.channels_last); X, Y = data('train'); VX, VY = data('val'); B = 64; N = len(X) // B
+    if len(sys.argv) > 4: m.load_state_dict(torch.load(sys.argv[4]))
+    op = torch.optim.AdamW(m.parameters(), 3e-3, weight_decay=.02); sch = torch.optim.lr_scheduler.OneCycleLR(op, 4e-3 if kind == 'find' else 1.8e-3, total_steps=N * EP, pct_start=.15); best = 0; t0 = time.time()
+    if kind == 'read': from warm import bank, view; WX, WY = bank(False, 14000); TR = torch.from_numpy(np.load(f'{R}/traps.npy')) if os.path.exists(f'{R}/traps.npy') else None
+    for e in range(EP):
+        m.train(); P = torch.randperm(len(X)); tot = 0
+        for i in range(N):
+            j = P[i * B:(i + 1) * B].sort().values; x, y = prep(X[j]), Y[j]
+            if kind == 'find':  # scènes immobiles, miroirs, contrastes variés
+                y = y.clone(); x[torch.rand(B) < .35, 3] = 128 / 127.5 - 1
+                if torch.rand(1) < .5: x = x.flip(3); y[:, 0] = 128 - y[:, 0]
+                x[:, :3] = (x[:, :3] * (1 + .5 * (torch.rand(B, 1, 1, 1) - .5)) + .4 * (torch.rand(B, 1, 1, 1) - .5)).clamp(-1, 1)
+            if kind == 'read':  # moitié images difficiles, moitié vues nettes fabriquées à la volée
+                k = torch.randint(len(WX), (B,)); wx, q = view(WX[k], 1, .6); x = torch.cat([x, wx]); y = torch.cat([y, torch.stack([q * 0 + 32, q * 0 + 32, q * 0 + 46, q * (WY[k, 0] * 2 - 1), WY[k, 1] + 1], 1)])
+                if TR is not None: x = torch.cat([x, prep(TR[torch.randint(len(TR), (24,))])]); y = torch.cat([y, torch.zeros(24, 5)])  # objets qui trompent le chercheur
+            L = (loss_find if kind == 'find' else loss_read)(m(x), y); op.zero_grad(); L.backward(); op.step(); sch.step(); tot += L.item()
+        s, msg = check(m, VX, VY); print(e, f'{tot / N:.3f}', msg, f'{time.time() - t0:.0f}s', flush=True)
+        if s >= best: best = s; torch.save(m.state_dict(), f'{R}/{kind}.pt')

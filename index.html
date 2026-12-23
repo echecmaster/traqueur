@@ -3,23 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Lire le stylo</title>
-<meta name="description" content="Le site devine ce que tu écris en regardant seulement le haut de ton stylo.">
+<title>Pile ou face</title>
+<meta name="description" content="Lance une pièce de 1 ou 2 euros devant la caméra : le site suit sa rotation et annonce pile ou face quand tu la rattrapes.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<section class="scene" aria-label="Caméra">
-  <canvas id="cam"></canvas>
-  <div class="lens" role="group" aria-label="Choix de la caméra"><button id="front" aria-pressed="true">Caméra avant</button><button id="rear" aria-pressed="false">Caméra arrière</button></div>
-</section>
-<div class="say"><div aria-live="polite"><h1 id="title"></h1><p id="text"></p></div><div class="row" id="actions"></div></div>
-<section class="desk" id="desk" hidden>
-  <figure class="zoom"><canvas id="zoom" width="360" height="270"></canvas><figcaption>Le capuchon</figcaption></figure>
-  <figure class="path"><canvas id="path"></canvas><figcaption>Son mouvement, 2 dernières secondes</figcaption></figure>
-  <figure class="sheet"><canvas id="ink"></canvas><figcaption>Ce que tu as écrit, vu d'ici</figcaption></figure>
-  <div class="read"><div id="word" aria-live="polite"></div><p id="hint"></p>
-    <div class="row"><button id="space">Espace</button><button id="undo">Annuler la dernière</button><button id="clear">Effacer tout</button><label><input type="checkbox" id="moves"> Voir les déplacements</label></div></div>
+<main class="scene">
+  <canvas id="cam" aria-label="Image de la caméra"></canvas>
+  <div class="lens" role="group" aria-label="Choix de la caméra"><button id="front" aria-pressed="false">Caméra avant</button><button id="rear" aria-pressed="true">Caméra arrière</button></div>
+</main>
+<section class="panel">
+  <div class="verdict">
+    <canvas id="coin" width="240" height="240" aria-hidden="true"></canvas>
+    <div aria-live="polite"><h1 id="title"></h1><p id="text"></p></div>
+  </div>
+  <figure id="chart" hidden><canvas id="spin"></canvas><figcaption id="facts"></figcaption></figure>
+  <div class="score" id="score" hidden></div>
+  <div class="row" id="actions"></div>
+  <input type="file" id="file" accept="video/*" hidden>
 </section>
 <script type="module" src="app.js"></script>
 </body>
